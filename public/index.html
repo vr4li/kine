@@ -1237,9 +1237,16 @@ body.design-site{background:var(--paper,#fffefa);--bg:var(--paper,#fffefa)}
 <button type="button" data-ffk="sys" aria-pressed="false" style="font-family:system-ui,'Segoe UI',Tahoma,sans-serif">خط الجهاز</button></div></div>
 <button class="btn ghost rst" id="a11Rst" type="button">إعادة الضبط</button></div>
 <div class="modal-backdrop" id="modalBackdrop" aria-hidden="true"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><button class="modal-close" type="button" data-action="close-modal" aria-label="إغلاق">×</button><div id="modalContent"></div></section></div>
-<script src="/daab-lib-img.js?v=20251126design"></script>
 <script>
 (function(){
+var libImgQ=[],libImgReady=false;
+function whenLibImg(fn){if(libImgReady&&window.DAAB_IMG)fn();else libImgQ.push(fn)}
+function bootLibImg(){var s=document.createElement('script');s.src='/daab-lib-img.js?v=20251126design';s.async=true;
+ s.onload=function(){libImgReady=true;while(libImgQ.length){try{libImgQ.shift()()}catch(e){}}
+  try{if(typeof renderLib==='function')renderLib()}catch(x){}};
+ s.onerror=function(){libImgReady=true;while(libImgQ.length){try{libImgQ.shift()()}catch(e){}}};
+ document.head.appendChild(s)}
+bootLibImg();
 var S={mode:'',mine:[],stars:0},acct=null,guest=false,unlocked=false,pendingStop=false,KID=['kids','play','stars','session','rest'],ALIAS={packs:'how',child:'safe',contact:'clinics',report:'adult'},PRIV=['session','companion','adult','kids','play','stars','mode','account','rest','cond','report'];
 function db(){try{return JSON.parse(localStorage.getItem('daab-users')||'{}')}catch(e){return{}}}
 function wr(u){try{localStorage.setItem('daab-users',JSON.stringify(u))}catch(e){}}
@@ -1468,10 +1475,11 @@ function route(){
  acctUI();document.documentElement.setAttribute('data-page',cur.dataset.page);if(cur.dataset.page!=='session'){hideSafeAl();$('helpOv').hidden=true;safeStage=0;safePaused=false;pendingStop=false;stopSess()}document.title=cur.dataset.title;var tg=al&&h===ALIAS[raw]?document.getElementById(raw):null;if(MKT[raw]&&cur.dataset.page==='home'){marketScroll(raw)}else if(tg)tg.scrollIntoView();else if(cur.dataset.page!=='home')window.scrollTo(0,0);onPage(cur.dataset.page);
   if(cur.dataset.page==='rest')paintRest(true);else if(cur.dataset.page==='kids')paintKids();else if(cur.dataset.page==='companion'||cur.dataset.page==='adult')paintPlan();else if(cur.dataset.page==='session'){showP('sSetup');plan()}
  paintWsw();if(raw==='cond'||cur.dataset.page==='cond')setTimeout(function(){openCondIfNeeded()},0);
- if(signed&&mode&&mode!=='child'&&!hasCond()&&['home','adult','companion'].indexOf(cur.dataset.page)>-1){clearTimeout(condDeferT);condDeferT=setTimeout(function(){if(!childPinOpening&&!condModalOpen())openCondIfNeeded({after:condAfterPick})},0)}
+ if(signed&&mode&&mode!=='child'&&!hasCond()&&['adult','companion'].indexOf(cur.dataset.page)>-1){clearTimeout(condDeferT);condDeferT=setTimeout(function(){if(!childPinOpening&&!condModalOpen())openCondIfNeeded({after:condAfterPick})},120)}
  if(['home','library','session'].indexOf(cur.dataset.page)>-1)coach3dBoot(cur.dataset.page);
  if(cur.dataset.page==='library')renderLib();
  if(pendingAuthModal){var pm=pendingAuthModal;pendingAuthModal='';setTimeout(function(){openAuthModal(pm)},0)}
+ try{document.documentElement.setAttribute('data-boot','ready')}catch(x){}
 }
 var thumbPaintDeb=0;
 function libraryThumbsPaint(){}
@@ -1891,7 +1899,7 @@ function renderLib(){
  if($('cndBox'))$('cndBox').innerHTML='';if($('jCnd'))$('jCnd').textContent=$('cndH')?$('cndH').textContent:'';
  var sh=$('libSugHead');if(sh){sh.hidden=flt!=='sug'||!cs.length;if($('sugH'))$('sugH').textContent=getMode()==='companion'&&ward?tx('مقترحات لحالة ')+ward:tx('مقترحات لحالتك')}
  if($('sugList'))$('sugList').innerHTML='';
- var LL=EX.filter(function(x){if(flt==='sug'){if(sgIds.indexOf(x.id)<0)return false}else if(flt!=='all'&&x.cat!==flt)return false;return libMatch(x)}).sort(function(a,b){var p=sgIds.indexOf(a.id)>-1?0:1,q=sgIds.indexOf(b.id)>-1?0:1;return p-q||exOrd(a.id)-exOrd(b.id)});libInfo(LL.length);var grid=$('grid');if(grid){if(libPageOn()){grid.innerHTML=LL.map(function(x){return exGuideCard(x,sgIds,lbl)}).join('');grid.removeAttribute('data-defer-grid');libraryThumbsPaint()}else grid.setAttribute('data-defer-grid','1')}
+ var LL=EX.filter(function(x){if(flt==='sug'){if(sgIds.indexOf(x.id)<0)return false}else if(flt!=='all'&&x.cat!==flt)return false;return libMatch(x)}).sort(function(a,b){var p=sgIds.indexOf(a.id)>-1?0:1,q=sgIds.indexOf(b.id)>-1?0:1;return p-q||exOrd(a.id)-exOrd(b.id)});libInfo(LL.length);var grid=$('grid');if(grid){if(libPageOn()){var paint=function(){grid.innerHTML=LL.map(function(x){return exGuideCard(x,sgIds,lbl)}).join('');grid.removeAttribute('data-defer-grid');libraryThumbsPaint()};if(window.DAAB_IMG)paint();else{grid.innerHTML='<p class="small muted-note" style="padding:18px 0">جاري تحميل رسوم التمارين…</p>';whenLibImg(paint)}}else grid.setAttribute('data-defer-grid','1')}
  var mp=$('libMinePanel');if(mp)mp.hidden=!S.mine.length;
  $('myN').textContent=S.mine.length?'('+S.mine.length+')':'';
  $('gNote').innerHTML=acct?tx('تُحفظ قائمتك وحالتك في حسابك.'):tx('ضيف: تُحفظ قائمة تمارينك على هذا الجهاز.')+' <a href="#auth">'+tx('سجّل الدخول لحفظها مع حسابك.')+'</a>.';
@@ -2354,9 +2362,8 @@ function heroFig(a,ts){var E=function(v){return (1-Math.cos(2*Math.PI*((v/1000)%
  pt=function(sv){var t=(-38+77.6*sv)*Math.PI/180;return [74.8+48.2*Math.cos(t),58-48.2*Math.sin(t)]},h=pt(s0),d='',k,sv,q,hx=h[0].toFixed(1),hy=h[1].toFixed(1);
  for(k=1;k<=6;k++){sv=ts===undefined?Math.max(0,s0-k*.09):E(ts-k*95);q=pt(sv);if(Math.hypot(q[0]-h[0],q[1]-h[1])>9)d+='<circle cx="'+q[0].toFixed(1)+'" cy="'+q[1].toFixed(1)+'" r="2.3" opacity="'+(.95-k*.13).toFixed(2)+'"/>'}
  hr.innerHTML='<g transform="translate(-27.4 -12) scale(.95)"><g fill="none" stroke="#fff" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"><path d="M'+hx+' '+hy+'L74.8 58L46.8 82.3M74.8 58V90M74.8 90L57.5 125.5M74.8 90L92.5 125.5"/></g><circle cx="74.8" cy="31.8" r="10.5" fill="#fff"/><g fill="#E07A3F"><circle cx="'+hx+'" cy="'+hy+'" r="6.4"/><circle cx="74.8" cy="58" r="5.8"/><circle cx="74.8" cy="90" r="5.8"/><circle cx="46.8" cy="82.3" r="6.2"/>'+d+'</g></g>'}
-if(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches){c=7;show();if(hr)heroFig(150);return}
-if(hr)(function hl(ts){if(hr.getBoundingClientRect().width>0)heroFig(150*(1-Math.cos(2*Math.PI*((ts/1000)%1.8)/1.8))/2,ts);requestAnimationFrame(hl)})(0);
-show();setInterval(function(){c=c>=10?0:c+1;show()},3000);
+if(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches){c=7;show();return}
+show();setInterval(function(){if(!document.querySelector('.page[data-page=home].on'))return;c=c>=10?0:c+1;show()},3000);
 })();
 </script>
 
