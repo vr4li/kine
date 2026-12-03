@@ -530,6 +530,17 @@ class CoachView {
 const views = { coach: null, user: null };
 let userMount = null;
 let userBg = 0x2a3744;
+/** X مجسم أنثى / Y مجسم ذكر — يُحدَّد من profileBodyKey في الصفحة */
+let sessionBodyKey = "X";
+
+function resolveSessionBodyKey(explicit) {
+  if (explicit === "X" || explicit === "Y") return explicit;
+  if (typeof window.daabProfileBodyKey === "function") {
+    const b = window.daabProfileBodyKey();
+    if (b === "X" || b === "Y") return b;
+  }
+  return "Y";
+}
 let readyCoach = false;
 let active = false;
 let renderRaf = 0;
@@ -552,9 +563,10 @@ function scheduleRender() {
 
 async function ensureUserView() {
   if (views.user || !userMount) return !!views.user;
-  await preloadTrainerBody("Y");
+  const body = resolveSessionBodyKey(sessionBodyKey);
+  await preloadTrainerBody(body);
   if (views.user || !userMount) return !!views.user;
-  views.user = new TrainerSlot(userMount, userBg, "Y");
+  views.user = new TrainerSlot(userMount, userBg, body);
   return true;
 }
 
@@ -590,8 +602,9 @@ const api = {
     pending.coach = pending.user = null;
     pending.needUser = false;
   },
-  async mountSession(coachEl, userEl) {
+  async mountSession(coachEl, userEl, bodyKey) {
     if (!coachEl) return false;
+    sessionBodyKey = resolveSessionBodyKey(bodyKey);
   if (readyCoach && views.coach && views.coach.mount === coachEl) {
     coachEl.hidden = false;
     coachEl.removeAttribute("aria-hidden");
@@ -616,7 +629,7 @@ const api = {
       userEl.removeAttribute("aria-hidden");
     }
     try {
-      await preloadTrainerBody("X");
+      await preloadTrainerBody(sessionBodyKey);
       if (views.coach) {
         views.coach.dispose();
         views.coach = null;
@@ -625,7 +638,7 @@ const api = {
         views.user.dispose();
         views.user = null;
       }
-      views.coach = new TrainerSlot(coachEl, 0xF5F2EA, "X");
+      views.coach = new TrainerSlot(coachEl, 0xF5F2EA, sessionBodyKey);
       readyCoach = true;
       active = true;
       views.coach.resize();
@@ -865,7 +878,8 @@ window.DaabCoach3D = api;
 /** تحميل مسبق صامت لمجسم الجلسة عند فتح الموقع (لا تغيير في الواجهة) */
 (function coach3dWarmPrefetch() {
   const run = () => {
-    preloadTrainerBody("X").catch(() => {});
+    const body = resolveSessionBodyKey();
+    preloadTrainerBody(body).catch(() => {});
   };
   if (typeof requestIdleCallback === "function") {
     requestIdleCallback(run, { timeout: 14000 });

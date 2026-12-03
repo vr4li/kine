@@ -3043,6 +3043,7 @@ var v3d=null,v3dId='';
 function v3dClose(){if(v3d){try{v3d.dispose()}catch(e){}v3d=null}v3dId=''}
 window.__v3dClose=v3dClose;
 function profileBodyKey(){var g=(S.role==='companion'&&S.ward?S.ward.gender:S.gender)||window.__guestGender||'';return (g==='امرأة'||g==='بنت')?'X':'Y'}
+window.daabProfileBodyKey=profileBodyKey;
 function v3dReduced(){return !!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)}
 function open3d(id){var x=byId(id),vt=exVt(id);if(!x||!vt)return;var kid=x.cat==='kid',gm=guideMeta(x),red=v3dReduced();
  wideModal('<span class="eyebrow">'+tx('الحركة ثلاثية الأبعاد')+'</span><h2 id="modalTitle">'+escH(tx(x.n))+'</h2>'
@@ -3384,7 +3385,7 @@ function chips(){[].forEach.call($('eyeChk').children,function(e){var k=e.datase
  [].forEach.call($('eyeDemo').querySelectorAll('[data-sc]'),function(b){b.setAttribute('aria-pressed',b.dataset.sc===eyeSc)});
  var al=$('eyeAl');al.hidden=eyeSc==='ok';if(eyeSc!=='ok')al.textContent=eyeMsg(eyeSc)}
 var coach3dLoad=null;
-function loadCoach3dMod(){if(window.DaabCoach3D)return Promise.resolve(window.DaabCoach3D);if(coach3dLoad)return coach3dLoad;coach3dLoad=waitCoach3dMod().catch(function(){return import('./daab-coach3d.js?v=20261203b').then(function(){return window.DaabCoach3D||null})}).catch(function(e){console.warn('DaabCoach3D',e);window._coach3dErr=e;coach3dLoad=null;return null});return coach3dLoad}
+function loadCoach3dMod(){if(window.DaabCoach3D)return Promise.resolve(window.DaabCoach3D);if(coach3dLoad)return coach3dLoad;coach3dLoad=waitCoach3dMod().catch(function(){return import('./daab-coach3d.js?v=20261203c').then(function(){return window.DaabCoach3D||null})}).catch(function(e){console.warn('DaabCoach3D',e);window._coach3dErr=e;coach3dLoad=null;return null});return coach3dLoad}
 function coach3dOk(){return window.DaabCoach3D&&DaabCoach3D.ready}
 function coach3dArmLoading(msg){var c1=$('coach3d1'),c2=$('coach3d2');if(!c1)return;c1.hidden=false;c2.hidden=false;c1.classList.remove('coach3d-fail');c2.classList.remove('coach3d-fail');c1.classList.add('coach3d-loading');c2.classList.add('coach3d-loading');if(msg)c1.setAttribute('data-loading',msg);$('rig1').classList.add('coach-off');$('rig2').classList.add('coach-off')}
 function coach3dFail(msg){var c1=$('coach3d1'),c2=$('coach3d2');if(!c1)return;c1.classList.remove('coach3d-loading');c2.classList.remove('coach3d-loading');c1.classList.add('coach3d-fail');c2.classList.add('coach3d-fail');var t=msg||'تعذّر تحميل الشخصية. حدّث الصفحة أو جرّب Chrome/Safari.';c1.setAttribute('data-err',t);c2.setAttribute('data-err',t)}
@@ -3497,7 +3498,7 @@ if(!$('sPhaseNext')._b){$('sPhaseNext')._b=1;$('sPhaseNext').onclick=function(){
 $('sStart').onclick=async function(){if(this._goLib){location.hash='#library';return}if(this.disabled)return;primeSpeech();var qq=queue();if(!qq.length){plan();speakAloud('أضف تماريناً من المكتبة أولاً ثم ابدأ الجلسة');return}if(qq.some(isEyeEx)&&!S.lazy){plan();speakAloud('اختر العين الكسولة قبل بدء تمرين العين');return}var g=gate();if(!g.ok&&getMode()==='child'){location.hash='#rest';return}if(!g.ok&&g.why==='hold'){plan();return}logSession();Q=qq.slice();sesT=Date.now();sesRec=false;sessEnd=(guest&&!acct)?0:Date.now()+SCH()[new Date().getDay()].dur*60000; qi=0;paused=false;adultPauseAt=0;gap=false;poseOn=false;rigMode='';run=true;paintSessionHelpAction();showP('sRun');sessionImmersiveRefresh();
  coach3dArmLoading();
  sim=true;var v=$('cam');v.style.display='none';$('rig2').style.display='none';$('camNote').textContent='محاكاة تجريبية';
- loadCoach3dMod().then(function(D){if(!D){var _e=window._coach3dErr,_m=(HTMLScriptElement&&!(document.createElement('script').supports&&HTMLScriptElement.supports('importmap')))?'المتصفح قديم ولا يدعم الوحدات (importmap). حدّث المتصفح أو افتح الموقع من Chrome.':('فشل تحميل وحدة 3D'+(_e?': '+String(_e.message||_e).slice(0,90):''));coach3dSessionReady(_m);return Promise.reject(new Error(_m))}coach3dArmLoading('جاري تحميل النموذج…');$('camNote').textContent='جاري تحميل الشخصية…';return D.mountSession($('coach3d1'),$('coach3d2'))}).then(function(){coach3dSessionReady()}).catch(function(e){coach3dSessionReady(e&&String(e.message||e)!=='no-module'?String(e.message||e):'فشل تحميل الشخصية')});
+ loadCoach3dMod().then(function(D){if(!D){var _e=window._coach3dErr,_m=(HTMLScriptElement&&!(document.createElement('script').supports&&HTMLScriptElement.supports('importmap')))?'المتصفح قديم ولا يدعم الوحدات (importmap). حدّث المتصفح أو افتح الموقع من Chrome.':('فشل تحميل وحدة 3D'+(_e?': '+String(_e.message||_e).slice(0,90):''));coach3dSessionReady(_m);return Promise.reject(new Error(_m))}coach3dArmLoading('جاري تحميل النموذج…');$('camNote').textContent='جاري تحميل الشخصية…';return D.mountSession($('coach3d1'),$('coach3d2'),profileBodyKey())}).then(function(){coach3dSessionReady()}).catch(function(e){coach3dSessionReady(e&&String(e.message||e)!=='no-module'?String(e.message||e):'فشل تحميل الشخصية')});
  if(stream){v.srcObject=stream;try{await v.play()}catch(e){}}
  else{try{stream=await Promise.race([navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false}),new Promise(function(_,rj){setTimeout(function(){rj(new Error('timeout'))},12000)})]);v.srcObject=stream;await v.play()}catch(e){$('camNote').textContent=e&&e.message==='timeout'?'انتظار الكاميرا طال. اسمح بالكاميرا أو نكمل بالمحاكاة.':$('camNote').textContent}}
  var pid=poseRefId(Q[qi]),exCamId=Q[qi];
@@ -3748,7 +3749,7 @@ new MutationObserver(soon).observe(document.body,{subtree:true,attributes:true,a
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',soon);else soon();
 })();
 </script>
-<script src="daab-coach3d.js?v=20261203b" type="module"></script>
+<script src="daab-coach3d.js?v=20261203c" type="module"></script>
 <style>
 #a11yReading .setting-row.col{display:block}#a11yReading .setting-row.col>span{display:block;margin-bottom:10px}#a11yReading .thm{display:flex;flex-wrap:wrap;gap:12px;padding:4px 2px}#a11yReading .thm button{position:relative;display:block;flex:none;width:46px;min-width:46px;height:46px;min-height:46px;padding:0;overflow:hidden;border-radius:50%;border:2px solid var(--line);cursor:pointer}#a11yReading .thm button[aria-pressed=true]{border-color:var(--ink);box-shadow:0 0 0 3px var(--paper),0 0 0 5px var(--ink)}#a11yReading .thm button:focus-visible{outline:3px solid var(--orange);outline-offset:3px}#a11yReading .thm i{display:flex;width:100%;height:100%;gap:0}#a11yReading .thm s{display:block;flex:1;width:auto;height:100%;border-radius:0;text-decoration:none}
 #a11yReading .setting-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 0;border-bottom:1px solid var(--line)}
