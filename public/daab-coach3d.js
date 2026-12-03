@@ -4,10 +4,57 @@
 import * as THREE from "three";
 import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
+import { createTrainer, preload as preloadTrainerBody } from "./daab-trainer3d.js";
+
+/** رقم حركة التمرين في ملف المدرّب الافتراضي (حقل vt في سجل التمارين) */
+function vtOf(id) {
+  const L = window.DAAB_ORIGINAL_EX || [];
+  for (const x of L) if (x.id === id) return x.vt || 0;
+  return 0;
+}
+
+/** لوحة جلسة تعرض حركة التمرين المعتمدة من ملف المدرّب الافتراضي */
+class TrainerSlot {
+  constructor(mount, bgHex, body) {
+    this.mount = mount;
+    this.view = createTrainer(mount, { bg: bgHex, body, autoplay: false });
+    this.cur = 0;
+    this.loadingVt = 0;
+  }
+  show(exId, t, amp) {
+    const vt = vtOf(exId);
+    if (!vt) return false;
+    if (this.cur !== vt) {
+      if (this.loadingVt === vt) return false;
+      this.loadingVt = vt;
+      this.view
+        .setExercise(vt)
+        .then((ok) => {
+          if (ok) this.cur = vt;
+          if (this.loadingVt === vt) this.loadingVt = 0;
+        })
+        .catch((e) => {
+          console.warn("DaabTrainer3D", e);
+          if (this.loadingVt === vt) this.loadingVt = 0;
+        });
+      return false;
+    }
+    this.view.drawAt(t, amp);
+    return true;
+  }
+  setVisible() {}
+  resize() {
+    this.view.resize();
+  }
+  dispose() {
+    this.view.dispose();
+    this.mount.innerHTML = "";
+  }
+}
 
 const MODELS = {
-  female: "/models/x-bot.fbx",
-  male: "/models/y-bot.fbx",
+  female: "models/x-bot.b64.txt",
+  male: "models/y-bot.b64.txt",
 };
 
 /** وقوف تام — معايرة 2025-11-23i (مدموج في جلسة دأب) */
@@ -179,8 +226,9 @@ function loadMaster(gender) {
   if (masters[gender]) return Promise.resolve(masters[gender]);
   const lk = gender + "Loading";
   if (masters[lk]) return masters[lk];
-  masters[lk] = loader
-    .loadAsync(MODELS[gender])
+  masters[lk] = fetch(MODELS[gender])
+    .then((r) => r.text())
+    .then((t) => { const bin = atob(t.trim()), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return loader.parse(u.buffer, ""); })
     .then((root) => {
       prepMeshes(root);
       scaleToMeters(root);
@@ -488,24 +536,20 @@ function scheduleRender() {
     renderRaf = 0;
     if (pending.coach && views.coach) {
       const c = pending.coach;
-      views.coach.setExercise(c.id);
-      views.coach.applyTime(c.t, c.amp);
-      views.coach.render();
+      views.coach.show(c.id, c.t, c.amp);
     }
     if (pending.needUser && pending.user && views.user) {
       const u = pending.user;
-      views.user.setExercise(u.id);
-      views.user.applyTime(u.t, u.amp);
-      views.user.render();
+      views.user.show(u.id, u.t, Math.min(1, u.amp));
     }
   });
 }
 
 async function ensureUserView() {
   if (views.user || !userMount) return !!views.user;
-  views.user = new CoachView(userMount, "male", userBg);
-  views.user.setVisible(true);
-  await views.user.attach("male");
+  await preloadTrainerBody("Y");
+  if (views.user || !userMount) return !!views.user;
+  views.user = new TrainerSlot(userMount, userBg, "Y");
   return true;
 }
 
@@ -567,7 +611,7 @@ const api = {
       userEl.removeAttribute("aria-hidden");
     }
     try {
-      await loadMaster("female");
+      await preloadTrainerBody("X");
       if (views.coach) {
         views.coach.dispose();
         views.coach = null;
@@ -576,9 +620,7 @@ const api = {
         views.user.dispose();
         views.user = null;
       }
-      views.coach = new CoachView(coachEl, "female", 0x0c3d31);
-      views.coach.setVisible(true);
-      await views.coach.attach("female");
+      views.coach = new TrainerSlot(coachEl, 0xF5F2EA, "X");
       readyCoach = true;
       active = true;
       views.coach.resize();
@@ -776,7 +818,7 @@ const api = {
     heroViews.raf = requestAnimationFrame(loop);
   },
   showStanding() {
-    if (views.coach) {
+    if (views.coach && views.coach.setExercise) {
       views.coach.setExercise("rest");
       views.coach.applyTime(0, 1);
       views.coach.render();

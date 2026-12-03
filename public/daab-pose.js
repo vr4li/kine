@@ -1,568 +1,396 @@
-/** MoveNet — عدّ تكرارات من دورة الحركة (رفع → أخضر → نزول = جولة) */
+/* DA'AB motion analyzer (daab-pose.js v11)
+   MoveNet (TensorFlow.js) runs on the device only; no video or image is stored or uploaded.
+   Covers the 53-exercise registry (ids starting with g or k): 49 exercises are verified by camera,
+   4 stay manual because a body-pose model cannot see them: g1 (ankle circles), g32 / g33 (finger grip / pinch),
+   k54 (quad set: pressing the knee into a cushion).
+   API used by index.html: start(video, canvas, id, opts) -> Promise<boolean>, stop(), setCounting(bool), resetRep(),
+   supports(id), align(id). Add #posedebug to the URL to see the live value and thresholds on the camera. */
 (function () {
-  "use strict";
+  'use strict';
+  var BASE = (function () { try { var s = document.currentScript && document.currentScript.src; return s ? s.replace(/[^\/]*$/, '') : ''; } catch (e) { return ''; } })();
+  var SIDE = { L: { sh: 5, el: 7, wr: 9, hip: 11, kn: 13, an: 15 }, R: { sh: 6, el: 8, wr: 10, hip: 12, kn: 14, an: 16 } };
+  var BONES = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [3, 4]];
+  var MIN_SCORE = 0.3;
 
-  var detector = null;
-  var loading = false;
-  var active = false;
-  var video = null;
-  var canvas = null;
-  var ctx = null;
-  var exId = "";
-  var onFeedback = null;
-  var onRep = null;
-  var onReject = null;
-  var raf = 0;
-  var detecting = false;
-  var lastEst = 0;
-  var EST_MS = 120;
-  var detectTimer = null;
+  /* ---------- helpers ---------- */
+  function isEn() { try { return document.documentElement.getAttribute('lang') === 'en' || localStorage.getItem('daab-lang') === 'en'; } catch (e) { return false; } }
+  function T(p) { return isEn() ? p[1] : p[0]; }
+  function dist(a, b) { return Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)); }
+  function mid(a, b) { return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
+  function ang(a, b, c) {
+    var v1x = a.x - b.x, v1y = a.y - b.y, v2x = c.x - b.x, v2y = c.y - b.y;
+    var m = Math.sqrt(v1x * v1x + v1y * v1y) * Math.sqrt(v2x * v2x + v2y * v2y);
+    if (!m) return 0;
+    var c0 = (v1x * v2x + v1y * v2y) / m; c0 = Math.max(-1, Math.min(1, c0));
+    return Math.acos(c0) * 180 / Math.PI;
+  }
+  function ok(k, i) { return !!(k && k[i] && k[i].score >= MIN_SCORE); }
+  function median(a) { var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.floor(s.length / 2)]; }
 
-  var KP_MIN = 0.28;
-  var MIN_VIS = 6;
-
-  var rep = {
-    phase: "down",
-    sawPeak: false,
-    sawMid: false,
-    lastRep: 0,
-    lastSide: "",
-    baseY: null,
+  /* ---------- features: value grows with effort ---------- */
+  function sideFeat(need, fn) { return { sided: true, need: need, f: fn }; }
+  var F = {
+    kneeExt: sideFeat(['hip', 'kn', 'an'], function (k, b, s) { return ang(k[s.hip], k[s.kn], k[s.an]); }),
+    kneeFlex: sideFeat(['hip', 'kn', 'an'], function (k, b, s) { return 180 - ang(k[s.hip], k[s.kn], k[s.an]); }),
+    elbowFlex: sideFeat(['sh', 'el', 'wr'], function (k, b, s) { return 180 - ang(k[s.sh], k[s.el], k[s.wr]); }),
+    wristUp: sideFeat(['sh', 'wr'], function (k, b, s) { return (k[s.sh].y - k[s.wr].y) / b.S; }),
+    kneeUp: sideFeat(['hip', 'kn'], function (k, b, s) { return ((k[s.hip].y - k[s.kn].y) - (b.k[s.hip].y - b.k[s.kn].y)) / b.S; }),
+    ankleUp: sideFeat(['an'], function (k, b, s) { return (b.k[s.an].y - k[s.an].y) / b.S; }),
+    dispAnkle: sideFeat(['an'], function (k, b, s) { return dist(k[s.an], b.k[s.an]) / b.S; }),
+    dispKnee: sideFeat(['kn'], function (k, b, s) { return dist(k[s.kn], b.k[s.kn]) / b.S; }),
+    dispWrist: sideFeat(['wr'], function (k, b, s) { return dist(k[s.wr], b.k[s.wr]) / b.S; }),
+    hipRise: { need: [11, 12], f: function (k, b) { return (mid(b.k[11], b.k[12]).y - mid(k[11], k[12]).y) / b.S; } },
+    hipDrop: { need: [11, 12], f: function (k, b) { return (mid(k[11], k[12]).y - mid(b.k[11], b.k[12]).y) / b.S; } },
+    lean: { need: [5, 6, 11, 12], f: function (k, b) { return Math.abs(lean(k) - lean(b.k)); } },
+    rot: { need: [5, 6], f: function (k, b) { return 1 - dist(k[5], k[6]) / dist(b.k[5], b.k[6]); } },
+    tilt: { need: [3, 4], f: function (k, b) { return Math.abs(tilt(k) - tilt(b.k)); } },
+    fold: { need: [5, 6, 11, 12], f: function (k, b) {
+      var sl = dist(mid(k[5], k[6]), mid(k[11], k[12]));
+      var v = (1 - sl / b.Storso) / 0.25;
+      if (ok(k, 13) && ok(k, 14) && b.k[13] && b.k[14]) {
+        var cur = ang(mid(k[5], k[6]), mid(k[11], k[12]), mid(k[13], k[14]));
+        var base = ang(mid(b.k[5], b.k[6]), mid(b.k[11], b.k[12]), mid(b.k[13], b.k[14]));
+        v = Math.max(v, (base - cur) / 40);
+      }
+      return v;
+    } },
+    kneeSpread: { need: [13, 14], f: function (k, b) { return dist(k[13], k[14]) / b.S - dist(b.k[13], b.k[14]) / b.S; } },
+    tandem: { need: [15, 16], f: function (k, b) { return Math.abs(k[15].y - k[16].y) / b.S; } },
+    steady: { need: [11, 12, 15, 16], f: function (k, b, s, ctx) { return ctx.steady; } }
   };
-  var counting = false;
+  function lean(k) { var h = mid(k[11], k[12]), s = mid(k[5], k[6]); return Math.atan2(s.x - h.x, h.y - s.y) * 180 / Math.PI; }
+  function tilt(k) { return Math.atan2(k[4].y - k[3].y, k[4].x - k[3].x) * 180 / Math.PI; }
 
-  var CONN = [
-    ["left_shoulder", "right_shoulder"],
-    ["left_shoulder", "left_elbow"],
-    ["left_elbow", "left_wrist"],
-    ["right_shoulder", "right_elbow"],
-    ["right_elbow", "right_wrist"],
-    ["left_shoulder", "left_hip"],
-    ["right_shoulder", "right_hip"],
-    ["left_hip", "right_hip"],
-    ["left_hip", "left_knee"],
-    ["left_knee", "left_ankle"],
-    ["right_hip", "right_knee"],
-    ["right_knee", "right_ankle"],
-  ];
+  /* ---------- cues ---------- */
+  var CUE = {
+    kneeExt: ['↑ مدّ ركبتك حتى تستقيم', '↑ Straighten your knee'],
+    kneeFlex: ['↑ اثنِ ركبتك أكثر', '↑ Bend your knee more'],
+    elbowFlex: ['↑ اثنِ كوعيك', '↑ Bend your elbows'],
+    wristUp: ['↑ ارفع ذراعيك', '↑ Raise your arms'],
+    kneeUp: ['↑ ارفع ركبتك', '↑ Lift your knee'],
+    ankleUp: ['↑ ارفع كعبيك', '↑ Raise your heels'],
+    dispAnkle: ['↑ حرّك ساقك أكثر', '↑ Move your leg more'],
+    dispKnee: ['↑ حرّك ركبتك أكثر', '↑ Move your knee more'],
+    dispWrist: ['↑ حرّك ذراعك أكثر', '↑ Move your arm more'],
+    hipRise: ['↑ ارفع حوضك', '↑ Lift your hips'],
+    hipDrop: ['↓ انزل بركبتيك أكثر', '↓ Go lower with your knees'],
+    lean: ['↔ أمل جذعك إلى الجانب', '↔ Lean your trunk sideways'],
+    rot: ['↻ أدر جذعك', '↻ Rotate your trunk'],
+    tilt: ['↔ أمل رأسك نحو الكتف', '↔ Tilt your head toward your shoulder'],
+    fold: ['↓ انحنِ للأمام من الورك', '↓ Lean forward from the hips'],
+    kneeSpread: ['↔ دع ركبتيك تنفتحان', '↔ Let your knees open'],
+    tandem: ['ضع قدماً أمام الأخرى على خط واحد', 'Put one foot in front of the other in a line'],
+    steady: ['ثبّت وقفتك ولا تتحرك', 'Stand steady and keep still']
+  };
 
-  /* اللغة تُقرأ في كل رسالة — لو بدّل المستخدم اللغة أثناء الجلسة تتبدّل الرسائل فوراً */
-  function msg(ar, en) {
-    return document.documentElement.lang === "en" ? en : ar;
+  /* ---------- exercise configuration (registry ids) ---------- */
+  var C = {
+    g2: { f: 'kneeExt', s: 'any', hi: 155, lo: 125, hold: 2 },
+    g3: { f: 'kneeUp', s: 'any', hi: 0.30, lo: 0.10, hold: 1 },
+    g4: { f: 'ankleUp', s: 'both', hi: 0.06, lo: 0.02, hold: 2 },
+    g5: { f: 'fold', hi: 1, lo: 0.4, hold: 20 },
+    g6: { f: 'dispAnkle', s: 'any', hi: 0.45, lo: 0.2, hold: 20 },
+    g7: { f: 'rot', hi: 0.25, lo: 0.1, hold: 10 },
+    g8: { f: 'lean', hi: 15, lo: 6, hold: 15 },
+    g9: { f: 'rot', hi: 0.06, lo: 0.02, hold: 5, cue: ['↑ اسحب كتفيك للخلف وضمّ لوحي الكتف', '↑ Pull your shoulders back and squeeze your shoulder blades'] },
+    g10: { f: 'tilt', hi: 15, lo: 6, hold: 20 },
+    g11: { f: 'hipRise', hi: 0.22, lo: 0.08, hold: 1 },
+    g12: { f: 'dispKnee', s: 'any', hi: 0.6, lo: 0.25, hold: 20, cue: ['↑ اسحب ركبتك نحو صدرك', '↑ Pull your knee toward your chest'] },
+    g13: { f: 'dispKnee', s: 'both', hi: 0.6, lo: 0.25, hold: 20, cue: ['↑ اسحب ركبتيك نحو صدرك', '↑ Pull both knees toward your chest'] },
+    g14: { f: 'dispAnkle', s: 'any', hi: 0.6, lo: 0.25, hold: 2, cue: ['↑ ارفع ساقك المفرودة', '↑ Raise your straight leg'] },
+    g15: { f: 'dispAnkle', s: 'any', hi: 0.7, lo: 0.3, hold: 20, cue: ['↑ ارفع ساقك واسحبها نحوك', '↑ Raise your leg and draw it toward you'] },
+    g16: { f: 'dispKnee', s: 'both', hi: 0.45, lo: 0.15, hold: 15, cue: ['↔ أنزل ركبتيك معاً إلى جانب', '↔ Lower both knees to one side'] },
+    g17: { f: 'kneeSpread', hi: 0.25, lo: 0.08, hold: 30 },
+    g18: { f: 'kneeFlex', s: 'any', hi: 50, lo: 20, hold: 0, min: 2, cue: ['↑ اسحب كعبك نحو الأرداف ببطء', '↑ Slide your heel toward your hips slowly'] },
+    g19: { f: 'dispAnkle', s: 'any', hi: 0.5, lo: 0.2, hold: 1, cue: ['↔ حرّك ساقك جانباً', '↔ Slide your leg to the side'] },
+    g20: { f: 'dispKnee', s: 'any', hi: 0.3, lo: 0.12, hold: 1, cue: ['↑ ارفع ركبتك العلوية', '↑ Lift your top knee'] },
+    g21: { f: 'dispAnkle', s: 'any', hi: 0.5, lo: 0.2, hold: 2, cue: ['↑ ارفع ساقك العلوية', '↑ Raise your top leg'] },
+    g22: { f: 'dispAnkle', s: 'any', hi: 0.6, lo: 0.25, hold: 0, min: 0.3, cue: ['↔ حرّك ساقك للأمام ثم للخلف', '↔ Swing your leg forward and back'] },
+    g23: { f: 'kneeFlex', s: 'any', hi: 90, lo: 40, hold: 20, cue: ['↑ اثنِ ركبتك واسحب كعبك نحو الأرداف', '↑ Bend your knee and draw your heel toward your hips'] },
+    g24: { f: 'dispWrist', s: 'any', hi: 0.8, lo: 0.3, hold: 2, cue: ['↔ افتح ذراعك للخلف', '↔ Open your arm backward'] },
+    g25: { f: 'hipRise', hi: 0.15, lo: 0.05, hold: 10 },
+    g26: { f: 'dispAnkle', s: 'any', hi: 0.5, lo: 0.2, hold: 0, min: 0.3, cue: ['↔ أرجح ساقك للخلف وللأمام', '↔ Swing your leg back and forward'] },
+    g27: { f: 'dispAnkle', s: 'any', hi: 0.5, lo: 0.2, hold: 20, cue: ['↑ مدّ ساقاً للخلف مع تثبيت الكعب', '↑ Step one leg back, heel flat'] },
+    g28: { f: 'elbowFlex', s: 'any', hi: 40, lo: 15, hold: 0, min: 2 },
+    g29: { f: 'wristUp', s: 'both', hi: 0.8, lo: 0.2, hold: 2 },
+    g30: { f: 'lean', hi: 12, lo: 5, hold: 2 },
+    g31: { f: 'dispWrist', s: 'both', hi: 0.3, lo: 0.1, hold: 2, cue: ['↑ ارفع العصا للخلف بعيداً عن جسمك', '↑ Lift the cane back, away from your body'] },
+    g34: { f: 'tilt', hi: 15, lo: 6, hold: 20 },
+    g35: { f: 'kneeUp', s: 'any', hi: 0.35, lo: 0.12, hold: 0, min: 0.4, cue: ['↑ ارفع ركبتك واصعد على الدرجة', '↑ Lift your knee and step up'] },
+    g37: { f: 'steady', hi: 0.8, lo: 0.4, hold: 15 },
+    g39: { mode: 'steps', thr: 0.12 },
+    g40: { f: 'hipDrop', hi: 0.25, lo: 0.1, hold: 0, min: 0.5, cue: ['↓ انزل بالقرفصاء لالتقاط اللعبة', '↓ Squat down to pick up the toy'] },
+    g42: { f: 'dispAnkle', s: 'any', hi: 0.6, lo: 0.25, hold: 0, min: 0.3, cue: ['↑ أرجح ساقك للأمام لركل الكرة', '↑ Swing your leg forward to kick the ball'] },
+    k43: { f: 'ankleUp', s: 'any', hi: 0.18, lo: 0.06, hold: 5, cue: ['↑ ارفع قدماً واحدة وحافظ على توازنك', '↑ Lift one foot and keep your balance'] },
+    k44: { mode: 'steps', thr: 0.1 },
+    k45: { f: 'fold', hi: 1, lo: 0.4, hold: 10 },
+    k46: { f: 'hipDrop', hi: 0.45, lo: 0.15, hold: 10 },
+    k47: { f: 'hipRise', hi: 0.15, lo: 0.05, hold: 2 },
+    k48: { f: 'ankleUp', s: 'both', hi: 0.2, lo: 0.08, hold: 0, min: 0.2, cue: ['↑ اقفز فوق الخط بقدميك معاً', '↑ Jump over the line with both feet'] },
+    k49: { f: 'hipDrop', hi: 0.25, lo: 0.08, hold: 10, cue: ['↓ انزل إلى وضع نصف الركوع', '↓ Lower into half-kneeling'] },
+    k50: { f: 'ankleUp', s: 'both', hi: 0.06, lo: 0.02, hold: 2 },
+    k51: { f: 'hipRise', hi: 0.35, lo: 0.12, hold: 0, cue: ['↑ قف دون الاعتماد على يديك', '↑ Stand up without using your hands'] },
+    k52: { f: 'hipDrop', hi: 0.2, lo: 0.08, hold: 1 },
+    k53: { f: 'dispAnkle', s: 'any', hi: 0.45, lo: 0.2, hold: 2, cue: ['↔ حرّك ساقك إلى الجانب', '↔ Move your leg out to the side'] },
+    k55: { mode: 'steps', thr: 0.1 },
+    k56: { f: 'tandem', hi: 0.10, lo: 0.04, hold: 10 }
+  };
+  var LYING = { g11: 1, g12: 1, g13: 1, g14: 1, g15: 1, g16: 1, g17: 1, g18: 1, g19: 1, g20: 1, g21: 1, g22: 1, g23: 1, g24: 1, g25: 1, k47: 1 };
+
+  /* ---------- need groups -> required keypoints ---------- */
+  function needIdx(cfg) {
+    if (cfg.mode === 'steps') return { all: [5, 6, 11, 12, 15, 16] };
+    var f = F[cfg.f];
+    if (!f.sided) return { all: f.need };
+    return { sided: f.need, both: cfg.s === 'both', one: cfg.s === 'L' || cfg.s === 'R' ? cfg.s : null };
+  }
+  function haveNeed(k, cfg) {
+    var n = needIdx(cfg), i, s, good;
+    if (n.all) { for (i = 0; i < n.all.length; i++) if (!ok(k, n.all[i])) return false; return true; }
+    function side(sd) { for (var j = 0; j < n.sided.length; j++) if (!ok(k, SIDE[sd][n.sided[j]])) return false; return true; }
+    if (n.one) return side(n.one);
+    return n.both ? side('L') && side('R') : (side('L') || side('R'));
+  }
+  function alignMsg(id) {
+    var cfg = C[id], f = cfg && cfg.mode !== 'steps' ? F[cfg.f] : null, extra = LYING[id] ? [' · ضع الهاتف على الأرض بجانبك', ' · put the phone on the floor beside you'] : ['', ''];
+    var kind = 'body';
+    if (f && f.sided) {
+      if (f.need.indexOf('an') > -1 || f.need.indexOf('kn') > -1) kind = 'leg';
+      else if (f.need.indexOf('wr') > -1) kind = 'arm';
+    }
+    if (kind === 'leg') return { fb: T(['أظهر الساق والقدم في الكاميرا — انتظر ✓', 'Show your leg and foot to the camera — wait for ✓']), hint: T(['عدّل وضع الساق', 'Adjust your leg position']) + T(extra), sp: T(['أظهر ساقك للكاميرا', 'Show your leg to the camera']) };
+    if (kind === 'arm') return { fb: T(['أظهر الذراع والكوع للكاميرا — انتظر ✓', 'Show your arm and elbow to the camera — wait for ✓']), hint: T(['عدّل وضع الذراع', 'Adjust your arm position']), sp: T(['أظهر ذراعك للكاميرا', 'Show your arm to the camera']) };
+    return { fb: T(['أظهر جسمك كاملًا — انتظر ✓', 'Show your whole body — wait for ✓']), hint: T(['اقترب أو ابتعد حتى يظهر الجسم كاملًا', 'Move closer or back until your whole body is visible']) + T(extra), sp: T(['أظهر جسمك كاملًا أمام الكاميرا', 'Show your whole body in front of the camera']) };
   }
 
-  function resetRep() {
-    rep.phase = "down";
-    rep.sawPeak = false;
-    rep.sawMid = false;
-    rep.lastSide = "";
-    rep.baseY = null;
+  /* ---------- value of the feature ---------- */
+  function featureValue(cfg, k, b, ctx) {
+    var f = F[cfg.f], vals = [], sd, v;
+    if (!f.sided) {
+      for (var i = 0; i < f.need.length; i++) if (!ok(k, f.need[i])) return null;
+      v = f.f(k, b, null, ctx); return isFinite(v) ? v : null;
+    }
+    var sides = cfg.s === 'L' ? ['L'] : cfg.s === 'R' ? ['R'] : ['L', 'R'];
+    for (var si = 0; si < sides.length; si++) {
+      sd = SIDE[sides[si]];
+      var good = true;
+      for (var j = 0; j < f.need.length; j++) if (!ok(k, sd[f.need[j]])) { good = false; break; }
+      if (!good) { if (cfg.s === 'both') return null; continue; }
+      v = f.f(k, b, sd, ctx); if (isFinite(v)) vals.push(v); else if (cfg.s === 'both') return null;
+    }
+    if (!vals.length) return null;
+    return cfg.s === 'both' ? Math.min.apply(null, vals) : Math.max.apply(null, vals);
   }
 
-  /* بصمة SRI: لو تغيّر ملف المكتبة على الـCDN (اختراق مثلاً) يرفض المتصفح تشغيله */
-  var SRI = {
-    "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js":
-      "sha384-vE8hbVJ4lezako5rlvE7bY0BVzWlFhZncPlckrqNwcUQpVtgbENTgZ8TBbnPjZre",
-    "https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js":
-      "sha384-pjg3ZYfXdbqsHl42YTyNHeHMzvrwQUvEuQ7tTn6+tDmoUkSD3ItK1sBa73y1l0H3",
-  };
+  /* ---------- baseline from recent still frames ---------- */
+  function snapshot(hist) {
+    var out = [], i, j;
+    for (i = 0; i < 17; i++) {
+      var xs = [], ys = [], ss = [];
+      for (j = 0; j < hist.length; j++) { if (hist[j][i]) { xs.push(hist[j][i].x); ys.push(hist[j][i].y); ss.push(hist[j][i].score); } }
+      out.push(xs.length ? { x: median(xs), y: median(ys), score: median(ss) } : { x: 0, y: 0, score: 0 });
+    }
+    var S, Storso = 0;
+    if (out[5].score >= MIN_SCORE && out[6].score >= MIN_SCORE && out[11].score >= MIN_SCORE && out[12].score >= MIN_SCORE) {
+      Storso = dist(mid(out[5], out[6]), mid(out[11], out[12])); S = Storso;
+    } else if (out[5].score >= MIN_SCORE && out[6].score >= MIN_SCORE) { S = dist(out[5], out[6]) * 1.4; Storso = S; }
+    else S = 100;
+    return { k: out, S: Math.max(S, 20), Storso: Math.max(Storso, 20) };
+  }
+
+  /* ---------- rep state machine (pure: testable) ---------- */
+  function makeState() { return { phase: 0, peak: 0, tStart: 0, tHigh: 0, counted: false, above: 0 }; }
+  function step(st, cfg, v, t, out) {
+    var lo = cfg.lo, hi = cfg.hi, mid2 = lo + (hi - lo) * 0.5, hold = cfg.hold || 0, minDur = (cfg.min != null ? cfg.min : 0.6) * 1000;
+    if (st.phase === 0) {
+      if (v <= lo) { st.tStart = 0; st.above = 0; return; }
+      if (!st.tStart) st.tStart = t;
+      if (v >= hi) { st.above++; if (st.above >= 2) { st.phase = 1; st.tHigh = t; st.peak = v; st.counted = false; } return; }
+      st.above = 0;
+      if (v >= mid2) { st.phase = 2; st.peak = v; }
+      return;
+    }
+    if (st.phase === 2) {
+      if (v >= hi) { st.phase = 1; st.tHigh = t; st.peak = Math.max(st.peak, v); st.counted = false; return; }
+      if (v <= lo) { st.phase = 0; st.tStart = 0; st.above = 0; out.reject = 'incomplete'; }
+      return;
+    }
+    st.peak = Math.max(st.peak, v);
+    var held = (t - st.tHigh) / 1000;
+    if (!st.counted && held >= hold) {
+      st.counted = true;
+      if (t - st.tStart >= minDur) out.rep = true; else out.reject = 'fast';
+    }
+    out.held = held; out.hold = hold;
+    if (v <= lo) {
+      if (!st.counted) out.reject = 'short';
+      st.phase = 0; st.tStart = 0; st.above = 0; st.counted = false;
+    }
+  }
+
+  /* ---------- runtime ---------- */
+  var token = 0, running = false, counting = false, detP = null, cur = null, debug = false;
+  try { debug = /posedebug/.test(location.href); } catch (e) { }
 
   function loadScript(src) {
-    return new Promise(function (resolve, reject) {
-      if (document.querySelector('script[src="' + src + '"]')) {
-        resolve();
-        return;
+    return new Promise(function (res, rej) { var s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = function () { rej(new Error('load ' + src)); }; document.head.appendChild(s); });
+  }
+  function getDetector() {
+    if (detP) return detP;
+    detP = (async function () {
+      if (!window.tf) await loadScript(BASE + 'vendor/tfjs/tf.min.js');
+      if (!window.poseDetection) await loadScript(BASE + 'vendor/tfjs/pose-detection.min.js');
+      await tf.ready();
+      var cfg = { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING };
+      try {
+        /* local copy of MoveNet SinglePose Lightning v4 -> works offline */
+        return await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet, { modelType: cfg.modelType, modelUrl: BASE + 'models/movenet/movenet-lightning.json' });
+      } catch (e) {
+        /* fallback: download from TF Hub */
+        return poseDetection.createDetector(poseDetection.SupportedModels.MoveNet, cfg);
       }
-      var s = document.createElement("script");
-      s.src = src;
-      s.async = true;
-      if (SRI[src]) {
-        s.integrity = SRI[src];
-        s.crossOrigin = "anonymous";
-      }
-      s.onload = resolve;
-      s.onerror = reject;
-      document.head.appendChild(s);
-    });
+    })();
+    detP.catch(function () { detP = null; });
+    return detP;
   }
 
-  function ensureLibs() {
-    return loadScript("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js")
-      .then(function () {
-        return loadScript(
-          "https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"
-        );
-      })
-      .then(function () {
-        if (!window.tf || !window.poseDetection) throw new Error("libs");
-        return window.tf.ready().then(function () {
-          return window.tf.setBackend("webgl").catch(function () {
-            return window.tf.setBackend("cpu");
-          });
-        });
-      });
+  function newRun(video, canvas, id, opts) {
+    return { video: video, canvas: canvas, id: id, cfg: C[id], opts: opts || {}, sk: null, hist: [], base: null, st: makeState(),
+      lastFb: 0, lastRep: 0, steps: { sign: 0, last: 0 }, sway: [], busy: false, value: null };
   }
-
-  function kp(map, name, min) {
-    min = min == null ? KP_MIN : min;
-    var p = map[name];
-    return p && p.score >= min ? p : null;
+  function smooth(run, kps) {
+    var out = [], prev = run.sk;
+    for (var i = 0; i < 17; i++) {
+      var p = kps[i] || { x: 0, y: 0, score: 0 };
+      if (prev && prev[i] && prev[i].score >= MIN_SCORE && p.score >= MIN_SCORE) out.push({ x: prev[i].x * 0.4 + p.x * 0.6, y: prev[i].y * 0.4 + p.y * 0.6, score: p.score });
+      else out.push({ x: p.x, y: p.y, score: p.score });
+    }
+    run.sk = out; return out;
   }
-
-  function angle(a, b, c) {
-    if (!a || !b || !c) return null;
-    var abx = a.x - b.x,
-      aby = a.y - b.y,
-      cbx = c.x - b.x,
-      cby = c.y - b.y;
-    var dot = abx * cbx + aby * cby;
-    var mag = Math.hypot(abx, aby) * Math.hypot(cbx, cby);
-    if (!mag) return null;
-    return (Math.acos(Math.max(-1, Math.min(1, dot / mag))) * 180) / Math.PI;
-  }
-
-  function mid(a, b) {
-    if (a && b) return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    return a || b || null;
-  }
-
-  /* طول الجذع (كتف → ورك) — كل المقاييس نسبةً له، فلا تتأثر بقرب الشخص من الكاميرا */
-  function torsoLen(map) {
-    var sh = mid(kp(map, "left_shoulder"), kp(map, "right_shoulder"));
-    var hp = mid(kp(map, "left_hip"), kp(map, "right_hip"));
-    if (sh && hp && hp.y - sh.y > 10) return hp.y - sh.y;
-    return 0.3 * (canvas.height || 240);
-  }
-
-  function torsoOk(map) {
-    var ls = kp(map, "left_shoulder"),
-      rs = kp(map, "right_shoulder");
-    var lh = kp(map, "left_hip"),
-      rh = kp(map, "right_hip");
-    if (!ls || !rs || !lh || !rh) return false;
-    if (Math.abs(ls.y - rs.y) > 0.3 * torsoLen(map)) return false;
+  function inFrame(run, k) {
+    var w = run.video.videoWidth || 640, h = run.video.videoHeight || 480, m = 0.02, need = [], i;
+    var n = needIdx(run.cfg);
+    if (n.all) need = n.all; else { var sides = n.one ? [n.one] : ['L', 'R']; for (i = 0; i < sides.length; i++) for (var j = 0; j < n.sided.length; j++) need.push(SIDE[sides[i]][n.sided[j]]); }
+    for (i = 0; i < need.length; i++) { var p = k[need[i]]; if (p && p.score >= MIN_SCORE && (p.x < -w * m || p.x > w * (1 + m) || p.y < -h * m || p.y > h * (1 + m))) return false; }
     return true;
   }
-
-  /* ارتفاع الرسغ: 0 ≈ عند الورك، 1 ≈ عند الكتف، أكبر من 1 = فوق الكتف */
-  function wristElev(map, side) {
-    var w = kp(map, side + "_wrist");
-    var sh = kp(map, side + "_shoulder") || mid(kp(map, "left_shoulder"), kp(map, "right_shoulder"));
-    if (!w || !sh) return null;
-    var T = torsoLen(map);
-    return (sh.y + T - w.y) / T;
+  function pushHist(run, k) { run.hist.push(k); if (run.hist.length > 12) run.hist.shift(); }
+  function steadiness(run, k, S) {
+    var h = (ok(k, 11) && ok(k, 12)) ? mid(k[11], k[12]) : null; if (!h) return 0;
+    run.sway.push(h); if (run.sway.length > 15) run.sway.shift();
+    if (run.sway.length < 8) return 0;
+    var xs = run.sway.map(function (p) { return p.x; }), ys = run.sway.map(function (p) { return p.y; });
+    var d = Math.max(Math.max.apply(null, xs) - Math.min.apply(null, xs), Math.max.apply(null, ys) - Math.min.apply(null, ys)) / S;
+    return Math.max(0, Math.min(1, 1 - d / 0.12));
   }
 
-  function armElev(map) {
-    var l = wristElev(map, "left"),
-      r = wristElev(map, "right");
-    if (l == null && r == null) return null;
-    return Math.max(l == null ? -9 : l, r == null ? -9 : r);
-  }
-
-  /* زاوية مفصل من نفس الجهة فقط (لا نخلط ورك اليسار مع ركبة اليمين) */
-  function sideAngle(map, a, b, c, pick) {
-    var L = angle(kp(map, "left_" + a), kp(map, "left_" + b), kp(map, "left_" + c));
-    var R = angle(kp(map, "right_" + a), kp(map, "right_" + b), kp(map, "right_" + c));
-    if (L == null) return R;
-    if (R == null) return L;
-    return pick(L, R);
-  }
-
-  function countRepIfReady() {
-    if (!counting) return;
-    var n = performance.now();
-    if (n - rep.lastRep < 900) return;
-    rep.lastRep = n;
-    if (onRep) onRep(0.22, true);
-  }
-
-  /* دورة عامة: نزول → قمة (أخضر) → نزول = تكرار. حركة ناقصة تُبلَّغ ولا تُحسب */
-  function repCycle(v, peak, down, invert, rejectMsg) {
-    if (v == null) return;
-    var d = invert ? -1 : 1;
-    var mid2 = down + 0.6 * (peak - down);
-    if ((v - peak) * d >= 0) {
-      rep.phase = "peak";
-      rep.sawPeak = true;
-    } else if ((v - down) * d <= 0) {
-      if (rep.sawPeak) countRepIfReady();
-      else if (rep.sawMid && counting && onReject) onReject(rejectMsg);
-      rep.sawPeak = false;
-      rep.sawMid = false;
-      rep.phase = "down";
-    } else {
-      if ((v - mid2) * d >= 0) rep.sawMid = true;
-      rep.phase = "up";
-    }
-  }
-
-  function legAlignOk(map) {
-    function side(a, b, c) {
-      return !!(kp(map, a) && kp(map, b) && kp(map, c));
-    }
-    return (
-      side("left_hip", "left_knee", "left_ankle") ||
-      side("right_hip", "right_knee", "right_ankle")
-    );
-  }
-
-  function armAlignOk(map) {
-    function arm(sh, el, wr) {
-      return !!(kp(map, sh) && kp(map, el) && kp(map, wr));
-    }
-    return (
-      arm("left_shoulder", "left_elbow", "left_wrist") ||
-      arm("right_shoulder", "right_elbow", "right_wrist")
-    );
-  }
-
-  function alignBlock(id, map, vis) {
-    if (id !== "e6" && !torsoOk(map)) {
-      return {
-        level: "bad",
-        text: msg("✗ عدّل وضع الجذع", "✗ Straighten your torso"),
-        alignReady: false,
-      };
-    }
-    if (id === "e3" || id === "e4" || id === "e17") {
-      if (!legAlignOk(map))
-        return {
-          level: "warn",
-          text: msg("أظهر الساق والقدم للكاميرا", "Show leg and foot to camera"),
-          alignReady: false,
-        };
-      return null;
-    }
-    if (id === "e2") {
-      if (!armAlignOk(map))
-        return {
-          level: "warn",
-          text: msg("أظهر الذراع والكوع للكاميرا", "Show arm and elbow to camera"),
-          alignReady: false,
-        };
-      return null;
-    }
-    if (id === "e5" || id === "e6" || id === "e8") {
-      if (vis < MIN_VIS || !legAlignOk(map))
-        return {
-          level: "warn",
-          text: msg("ابتعد قليلاً — أظهر جسمك كاملاً", "Show full body in frame"),
-          alignReady: false,
-        };
-      return null;
-    }
-    if (vis < MIN_VIS && !armAlignOk(map))
-      return {
-        level: "warn",
-        text: msg("أظهر جسمك أو ذراعيك للكاميرا", "Show your body or both arms"),
-        alignReady: false,
-      };
-    return null;
-  }
-
-  function good(ar, en) {
-    return { level: "good", text: msg(ar, en), alignReady: true };
-  }
-  function warn(ar, en, ready) {
-    return { level: "warn", text: msg(ar, en), alignReady: ready !== false };
-  }
-
-  function analyzeAndRep(id, map) {
-    var vis = 0;
-    map._list.forEach(function (k) {
-      if (k.score >= KP_MIN) vis++;
-    });
-    var block = alignBlock(id, map, vis);
-    if (block) return block;
-    var T = torsoLen(map);
-    var NO = msg("لم تُحسب — أكمل الحركة حتى يصير أخضر", "Not counted — complete the movement until green");
-
-    /* بسط الركبة جالساً: الزاوية تكبر عند المدّ */
-    if (id === "e3") {
-      var ka = sideAngle(map, "hip", "knee", "ankle", Math.max);
-      if (counting) repCycle(ka, 152, 125, false, msg("لم تُحسب — مدّ الركبة أكثر", "Not counted — extend the knee more"));
-      if (ka == null) return warn("أظهر الركبة والكاحل", "Show knee and ankle", false);
-      if (ka >= 152) return good("✓ امتداد ممتاز — أنزل ببطء", "✓ Great extension — lower slowly");
-      return warn("↑ مدّ ركبتك ثم ↓ ارجع (جولة = مدّ + ثني)", "↑ Extend then ↓ return");
-    }
-
-    /* ثني الكوع وبسطه: القمة = ثني كامل (زاوية صغيرة) */
-    if (id === "e2") {
-      var ea = sideAngle(map, "shoulder", "elbow", "wrist", Math.min);
-      if (counting) repCycle(ea, 60, 145, true, msg("لم تُحسب — اثنِ الكوع أكثر", "Not counted — bend the elbow more"));
-      if (ea == null) return warn("أظهر الكوع", "Show elbow", false);
-      if (ea <= 60) return good("✓ ثني ممتاز — افرد ذراعك ببطء", "✓ Good bend — straighten slowly");
-      if (ea >= 145) return warn("↑ اثنِ كوعك ليقترب كفّك من كتفك", "↑ Bend your elbow toward your shoulder");
-      return warn("اثنِ أو افرد الكوع", "Bend or straighten elbow");
-    }
-
-    /* ضخ وضخ الكاحل (جالس): فرق ارتفاع الكاحل عن الركبة */
-    if (id === "e17") {
-      var lka = kp(map, "left_knee"),
-        laa = kp(map, "left_ankle"),
-        rka = kp(map, "right_knee"),
-        raa = kp(map, "right_ankle");
-      var useLeft = laa && lka && laa.score >= KP_MIN && lka.score >= KP_MIN;
-      var uK = useLeft ? lka : rka,
-        uA = useLeft ? laa : raa;
-      if (!uK || !uA) return warn("أظهر الكاحل والساق في الإطار", "Show ankle and lower leg", false);
-      var flex = (uK.y - uA.y) / T;
-      if (counting)
-        repCycle(
-          flex,
-          0.32,
-          0.14,
-          false,
-          msg("لم تُحسب — حرّك كاحلك للأعلى", "Not counted — flex ankle more")
-        );
-      if (flex >= 0.32) return good("✓ ممتاز — ارجع ببطء", "✓ Great — return slowly");
-      return warn("↑ حرّك كاحلك للأعلى والأسفل", "↑ Pump ankle up and down");
-    }
-
-    /* رفع الكعبين (واقف): يرتفع الكتفان قليلاً عن وضع الوقوف */
-    if (id === "e4") {
-      var sh = mid(kp(map, "left_shoulder"), kp(map, "right_shoulder"));
-      if (!sh) return warn("أظهر كتفيك للكاميرا", "Show your shoulders", false);
-      if (rep.baseY == null || sh.y > rep.baseY) rep.baseY = sh.y;
-      else if (rep.phase === "down") rep.baseY += (sh.y - rep.baseY) * 0.02;
-      var rise = (rep.baseY - sh.y) / T;
-      if (counting) repCycle(rise, 0.08, 0.03, false, msg("لم تُحسب — ارفع كعبيك أعلى", "Not counted — rise higher on your toes"));
-      if (rise >= 0.08) return good("✓ ممتاز — أنزل كعبيك ببطء", "✓ Great — lower your heels slowly");
-      return warn("↑ ارفع كعبيك", "↑ Rise onto your toes");
-    }
-
-    /* الجلوس والوقوف: ارتفاع الورك عن الكاحل نسبةً للجذع */
-    if (id === "e5") {
-      var hp = mid(kp(map, "left_hip"), kp(map, "right_hip"));
-      var an = mid(kp(map, "left_ankle"), kp(map, "right_ankle"));
-      if (!hp || !an) return warn("أظهر الورك والقدمين", "Show hips and feet", false);
-      var hh = (an.y - hp.y) / T;
-      if (counting) repCycle(hh, 1.45, 1.15, false, msg("لم تُحسب — قف باستقامة كاملة", "Not counted — stand fully upright"));
-      if (hh >= 1.45) return good("✓ وقفة ممتازة — اجلس ببطء", "✓ Great stand — sit down slowly");
-      return warn("↑ قف دون الاعتماد على يديك", "↑ Stand up without using your hands");
-    }
-
-    /* المشي في المكان: فرق ارتفاع الركبتين */
-    if (id === "e8") {
-      var lk = kp(map, "left_knee"),
-        rk = kp(map, "right_knee");
-      if (!lk || !rk) return warn("أظهر ركبتيك للكاميرا", "Show both knees", false);
-      var kd = Math.abs(lk.y - rk.y) / T;
-      if (counting) repCycle(kd, 0.45, 0.15, false, msg("لم تُحسب — ارفع ركبتك أعلى", "Not counted — lift your knee higher"));
-      if (kd >= 0.45) return good("✓ ركبة عالية — بدّل الرجل", "✓ High knee — switch legs");
-      return warn("↑ ارفع ركبتك", "↑ Lift your knee");
-    }
-
-    /* الوقوف على قدم / نقل الوزن: رفع قدم أو ميل الورك فوق قدم واحدة */
-    if (id === "e6") {
-      var la = kp(map, "left_ankle"),
-        ra = kp(map, "right_ankle");
-      var hp2 = mid(kp(map, "left_hip"), kp(map, "right_hip"));
-      var ls = kp(map, "left_shoulder"),
-        rs = kp(map, "right_shoulder");
-      if (!la || !ra || !hp2) return warn("أظهر قدميك ووركك", "Show your feet and hips", false);
-      var sw = ls && rs ? Math.abs(ls.x - rs.x) : T * 0.8;
-      var lift2 = Math.abs(la.y - ra.y) / T / 0.25;
-      var shift = Math.abs(hp2.x - (la.x + ra.x) / 2) / (sw || 1) / 0.3;
-      var bv = Math.max(lift2, shift);
-      if (counting) repCycle(bv, 1, 0.4, false, msg("لم تُحسب — انقل وزنك أكثر", "Not counted — shift your weight further"));
-      if (bv >= 1) return good("✓ ثبات جيد — ارجع للوسط", "✓ Good — return to centre");
-      return warn("انقل وزنك إلى قدم واحدة", "Shift your weight onto one foot");
-    }
-
-    /* رفع الذراعين بالتناوب: تكرار عند تبدّل الذراع المرفوعة فوق الرأس */
-    if (id === "e12") {
-      var el = wristElev(map, "left"),
-        er = wristElev(map, "right");
-      if (el == null && er == null) return warn("أظهر ذراعيك للكاميرا", "Show arms to camera", false);
-      var up = (el != null && el >= 1.4) ? "l" : (er != null && er >= 1.4) ? "r" : "";
-      if (up && up !== rep.lastSide) {
-        if (rep.lastSide && counting) countRepIfReady();
-        rep.lastSide = up;
-      }
-      if (up) return good("✓ ممتاز — بدّل الذراع", "✓ Great — switch arms");
-      return warn("↑ ارفع ذراعاً فوق رأسك", "↑ Raise one arm overhead");
-    }
-
-    /* رفع الذراع للأمام / جانباً حتى الكتف، التصفيق فوق الرأس، دوائر الذراعين */
-    var peak = id === "e7" ? 1.4 : 0.85;
-    var down = id === "e7" ? 0.6 : 0.4;
-    var lift = armElev(map);
-    if (counting) repCycle(lift, peak, down, false, msg("لم تُحسب — ارفع أعلى حتى يصير أخضر", "Not counted — raise higher for green"));
-    if (lift == null) return warn("أظهر ذراعيك للكاميرا", "Show arms to camera", false);
-    if (lift >= peak) return good("✓ ممتاز — أنزل الذراع ببطء", "✓ Great — lower arm slowly");
-    if (lift >= (peak + down) / 2) return warn("↑ ارفع أعلى قليلاً للأخضر", "↑ A little higher for green");
-    return warn(id === "e7" ? "↑ ارفع ذراعيك فوق رأسك" : "↑ ارفع الذراع حتى مستوى الكتف", id === "e7" ? "↑ Raise both arms overhead" : "↑ Raise your arm to shoulder level");
-  }
-
-  function toMap(keypoints) {
-    var map = { _list: keypoints };
-    keypoints.forEach(function (k) {
-      map[k.name] = k;
-    });
-    return map;
-  }
-
-  function drawPose(keypoints, level) {
-    if (!ctx || !canvas.width) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    var map = {};
-    keypoints.forEach(function (k) {
-      map[k.name] = k;
-    });
-    var color = level === "bad" ? "#FF4D6A" : level === "warn" ? "#FFB020" : "#00FFAA";
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
-    CONN.forEach(function (pair) {
-      var p1 = map[pair[0]],
-        p2 = map[pair[1]];
-      if (!p1 || !p2 || p1.score < KP_MIN || p2.score < KP_MIN) return;
-      ctx.beginPath();
-      ctx.moveTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p2.y);
-      ctx.stroke();
-    });
-    keypoints.forEach(function (k) {
-      if (k.score < KP_MIN) return;
-      ctx.beginPath();
-      ctx.arc(k.x, k.y, 5, 0, Math.PI * 2);
-      ctx.fillStyle = color;
-      ctx.fill();
-    });
-  }
-
-  /* الفيديو معروض بـ object-fit: cover — نطبّق نفس القصّ والتكبير على النقاط
-     وإلا ينزاح الهيكل عن الجسم كلما اختلفت نسبة الشاشة عن نسبة الكاميرا */
-  function scaleKeypoints(kps) {
-    var vw = video.videoWidth || canvas.width || 1;
-    var vh = video.videoHeight || canvas.height || 1;
-    var s = Math.max(canvas.width / vw, canvas.height / vh);
-    var ox = (canvas.width - vw * s) / 2;
-    var oy = (canvas.height - vh * s) / 2;
-    return kps.map(function (k) {
-      return { name: k.name, score: k.score, x: k.x * s + ox, y: k.y * s + oy };
-    });
-  }
-
-  function resize() {
-    if (!video || !canvas) return;
-    var w = video.clientWidth || 320;
-    var h = video.clientHeight || 240;
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-  }
-
-  function scheduleDetect() {
-    if (!active || detecting || !detector || !video || video.readyState < 2) return;
+  function fb(run, text, level, alignReady, force) {
     var now = performance.now();
-    if (now - lastEst < EST_MS) return;
-    lastEst = now;
-    detecting = true;
-    if (detectTimer) clearTimeout(detectTimer);
-    detectTimer = setTimeout(function () {
-      detecting = false;
-    }, 2000);
-
-    /* flipHorizontal: false — اللوحة نفسها معكوسة بالـ CSS مثل الفيديو؛
-       القلب هنا كان يعكس الهيكل مرتين فيظهر على الجهة الخطأ */
-    detector
-      .estimatePoses(video, { flipHorizontal: false, maxPoses: 1 })
-      .then(function (poses) {
-        if (!active) return;
-        resize();
-        if (poses[0] && poses[0].keypoints) {
-          var kps = scaleKeypoints(poses[0].keypoints);
-          var map = toMap(kps);
-          var r = analyzeAndRep(exId, map);
-          drawPose(kps, r.level);
-          if (onFeedback) onFeedback(r);
-        }
-      })
-      .catch(function () {})
-      .finally(function () {
-        detecting = false;
-        if (detectTimer) clearTimeout(detectTimer);
-      });
+    if (!force && now - run.lastFb < 250) return;
+    run.lastFb = now;
+    if (run.opts.onFeedback) run.opts.onFeedback({ text: text, level: level, alignReady: !!alignReady });
   }
 
-  function loop() {
-    if (!active) return;
-    raf = requestAnimationFrame(loop);
-    scheduleDetect();
+  function handle(run, pose) {
+    var cfg = run.cfg, now = performance.now();
+    var k = pose && pose.keypoints ? smooth(run, pose.keypoints) : null;
+    if (!k) { draw(run, null); fb(run, T(['أظهر جسمك كاملًا أمام الكاميرا', 'Show your whole body in front of the camera']), 'bad', false); return; }
+    var have = haveNeed(k, cfg) && inFrame(run, k);
+    draw(run, k);
+    if (!have) {
+      var a = alignMsg(run.id);
+      fb(run, counting ? T(['عدّل وضعك أمام الكاميرا', 'Adjust your position in front of the camera']) : a.fb, 'bad', false);
+      return;
+    }
+    if (!counting) {
+      pushHist(run, k);
+      fb(run, T(['✓ الوضع جيد', '✓ Position looks good']), 'good', run.hist.length >= 6);
+      return;
+    }
+    if (!run.base) run.base = snapshot(run.hist.length ? run.hist : [k]);
+    var b = run.base;
+    /* walking: count alternating steps */
+    if (cfg.mode === 'steps') {
+      var d = (k[15].y - k[16].y) / b.S, s = run.steps, sg = d > cfg.thr ? 1 : d < -cfg.thr ? -1 : 0;
+      run.value = d;
+      if (sg !== 0 && s.sign !== 0 && sg !== s.sign && now - s.last > 350) { s.last = now; run.opts.onRep && run.opts.onRep(0.2, true); fb(run, T(['أحسنت، خطوة صحيحة', 'Well done, a correct step']), 'good', true, true); }
+      if (sg !== 0) s.sign = sg;
+      if (now - s.last > 5000 && now - run.lastFb > 4000) fb(run, T(['امشِ ببطء: تُحسب كل خطوة', 'Walk slowly: every step is counted']), 'good', true);
+      return;
+    }
+    var ctx = { steady: cfg.f === 'steady' ? steadiness(run, k, b.S) : 0 };
+    var v = featureValue(cfg, k, b, ctx);
+    run.value = v;
+    if (v == null) return;
+    var out = {};
+    step(run.st, cfg, v, now, out);
+    if (out.rep) { run.opts.onRep && run.opts.onRep(0.2, true); fb(run, T(['✓ ممتاز — ارجع ببطء', '✓ Excellent — return slowly']), 'good', true, true); return; }
+    if (out.reject) {
+      var msg = out.reject === 'fast' ? T(['لم تُحسب — أبطئ، حركة هادئة وثابتة', 'Not counted — slow down, a calm steady movement'])
+        : out.reject === 'short' ? T(['لم تُحسب — ثبّت لمدة أطول', 'Not counted — hold for longer'])
+          : T(['لم تُحسب — أكمل الحركة حتى يصير أخضر', 'Not counted — complete the movement until it turns green']);
+      run.opts.onReject && run.opts.onReject(msg); return;
+    }
+    if (run.st.phase === 1 && !run.st.counted && cfg.hold > 0) fb(run, T(['ثبّت… ', 'Hold… ']) + Math.min(Math.floor(out.held), cfg.hold) + '/' + cfg.hold + T([' ث', ' s']), 'good', true);
+    else if (run.st.phase === 1) fb(run, T(['✓ ممتاز — ارجع ببطء', '✓ Excellent — return slowly']), 'good', true);
+    else fb(run, T(cfg.cue || CUE[cfg.f]), 'good', true);
   }
 
-  window.DaabPose = {
-    isActive: function () {
-      return active;
-    },
-    start: function (v, c, exerciseId, opts) {
-      opts = opts || {};
-      video = v;
-      canvas = c;
-      ctx = canvas.getContext("2d");
-      exId = exerciseId || "";
-      onFeedback = opts.onFeedback;
-      onRep = opts.onRep;
-      onReject = opts.onReject;
-      active = true;
-      counting = false;
-      resetRep();
-      rep.lastRep = 0;
-      lastEst = 0;
-      canvas.hidden = false;
-      resize();
+  function draw(run, k) {
+    var c = run.canvas; if (!c) return;
+    var w = run.video.videoWidth || 640, h = run.video.videoHeight || 480;
+    if (c.width !== w) c.width = w; if (c.height !== h) c.height = h;
+    var g = c.getContext('2d'); g.clearRect(0, 0, w, h);
+    if (!k) return;
+    var reached = run.st.phase === 1;
+    g.lineWidth = Math.max(3, w / 160); g.lineCap = 'round';
+    g.strokeStyle = reached ? '#2ecc71' : 'rgba(245,242,234,.85)';
+    BONES.forEach(function (e) { var a = k[e[0]], b = k[e[1]]; if (a.score >= MIN_SCORE && b.score >= MIN_SCORE) { g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); } });
+    g.fillStyle = '#E07A3F';
+    for (var i = 0; i < 17; i++) if (k[i].score >= MIN_SCORE) { g.beginPath(); g.arc(k[i].x, k[i].y, Math.max(3, w / 140), 0, 6.3); g.fill(); }
+    if (debug && run.value != null) {
+      g.save(); g.setTransform(-1, 0, 0, 1, w, 0); g.fillStyle = '#fff'; g.font = Math.round(w / 28) + 'px monospace';
+      g.fillText(run.id + ' v=' + run.value.toFixed(2) + ' lo=' + (run.cfg.lo != null ? run.cfg.lo : '-') + ' hi=' + (run.cfg.hi != null ? run.cfg.hi : '-') + ' ph=' + run.st.phase, 10, h - 14); g.restore();
+    }
+  }
 
-      function go() {
-        loop();
+  function loop(run, det, tok) {
+    if (tok !== token || !running) return;
+    var v = run.video;
+    if (v && v.readyState >= 2 && !run.busy) {
+      run.busy = true;
+      det.estimatePoses(v, { maxPoses: 1, flipHorizontal: false }).then(function (ps) { run.busy = false; if (tok === token && running) handle(run, ps && ps[0]); }).catch(function () { run.busy = false; });
+    }
+    setTimeout(function () { loop(run, det, tok); }, 50);
+  }
+
+  var api = {
+    supports: function (id) { return !!C[id]; },
+    modeOf: function (id) { return C[id] ? 'camera' : 'manual'; },
+    align: function (id) { return C[id] ? alignMsg(id) : null; },
+    start: function (video, canvas, id, opts) {
+      if (!C[id]) return Promise.resolve(false);
+      var tok = ++token;
+      running = false; counting = false;
+      return getDetector().then(function (det) {
+        if (tok !== token) return true; /* superseded by a newer start(): the model itself loaded fine */
+        cur = newRun(video, canvas, id, opts);
+        if (canvas) canvas.hidden = false;
+        running = true; loop(cur, det, tok);
         return true;
-      }
-
-      if (detector) return Promise.resolve(go());
-
-      if (loading) return Promise.resolve(false);
-      loading = true;
-      var loadTimeout = setTimeout(function () {
-        loading = false;
-      }, 20000);
-
-      return ensureLibs()
-        .then(function () {
-          return window.poseDetection.createDetector(
-            window.poseDetection.SupportedModels.MoveNet,
-            { modelType: window.poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING }
-          );
-        })
-        .then(function (d) {
-          clearTimeout(loadTimeout);
-          detector = d;
-          loading = false;
-          return go();
-        })
-        .catch(function () {
-          clearTimeout(loadTimeout);
-          loading = false;
-          active = false;
-          return false;
-        });
+      }).catch(function () { return false; });
     },
     stop: function () {
-      active = false;
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
-      if (detectTimer) clearTimeout(detectTimer);
-      detecting = false;
-      if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (canvas) canvas.hidden = true;
-      resetRep();
+      token++; running = false; counting = false;
+      if (cur && cur.canvas) { try { cur.canvas.getContext('2d').clearRect(0, 0, cur.canvas.width, cur.canvas.height); cur.canvas.hidden = true; } catch (e) { } }
+      cur = null;
     },
-    resize: resize,
-    resetRep: resetRep,
     setCounting: function (on) {
       counting = !!on;
-      if (on) resetRep();
+      if (cur) { if (on) { cur.base = null; cur.st = makeState(); cur.steps = { sign: 0, last: 0 }; } else { cur.st = makeState(); cur.base = null; } }
     },
+    resetRep: function () { if (cur) { cur.st = makeState(); cur.base = null; cur.hist = []; cur.steps = { sign: 0, last: 0 }; } },
+    _t: { C: C, F: F, makeState: makeState, step: step, featureValue: featureValue, snapshot: snapshot, haveNeed: haveNeed, alignMsg: alignMsg }
   };
+  window.DaabPose = api;
 })();
