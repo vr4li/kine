@@ -9,7 +9,12 @@ import { createTrainer, preload as preloadTrainerBody } from "./daab-trainer3d.j
 /** رقم حركة التمرين في ملف المدرّب الافتراضي (حقل vt في سجل التمارين) */
 function vtOf(id) {
   const L = window.DAAB_ORIGINAL_EX || [];
-  for (const x of L) if (x.id === id) return x.vt || 0;
+  const map = window.EX_LIB_G;
+  const keys =
+    map && map[id] && map[id] !== id ? [id, map[id]] : id ? [id] : [];
+  for (const k of keys) {
+    for (const x of L) if (x.id === k) return x.vt || 0;
+  }
   return 0;
 }
 
@@ -856,3 +861,15 @@ async function ensureThumbView() {
 }
 
 window.DaabCoach3D = api;
+
+/** تحميل مسبق صامت لمجسم الجلسة عند فتح الموقع (لا تغيير في الواجهة) */
+(function coach3dWarmPrefetch() {
+  const run = () => {
+    preloadTrainerBody("X").catch(() => {});
+  };
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(run, { timeout: 14000 });
+  } else {
+    setTimeout(run, 1800);
+  }
+})();

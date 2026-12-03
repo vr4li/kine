@@ -3026,6 +3026,7 @@ function musSvg(id){var m=MUS[musRefId(id)];if(!m)return '';var svg;if(m.eye)svg
 function coach3dThumbBlock(id){return '<div class="ex-coach3d" data-rig="'+poseRefId(id)+'" role="img" aria-label="'+tx('معاينة الشخصية ثلاثية الأبعاد')+'"></div>'}
 var EX_LIB_G={e1:'g28',e2:'g9',e3:'g2',e4:'g4',e5:'g38',e6:'g37',e7:'g29',e8:'g39',e9:'g7',e11:'g25',e12:'g31',e13:'g48',e14:'g39',e15:'g37',e16:'g29',e17:'g1',e18:'g3',e19:'g24',e20:'g25'};
 window.DAAB_ORIGINAL_EX&&window.DAAB_ORIGINAL_EX.forEach(function(o){EX_LIB_G[o.id]=o.id});
+window.EX_LIB_G=EX_LIB_G;
 function libImgSrc(id){var m=MUS[musRefId(id)];if(m&&m.eye)return '';var g=EX_LIB_G[id],D=window.DAAB_IMG;return g&&D&&D[g]?D[g]:''}
 function libCardArt(id,num){var src=libImgSrc(id),n=num||(exOrd(id)<10?'0':'')+exOrd(id);if(src)return '<div class="exercise-art lib-img"><img src="'+src+'" alt="'+tx('رسم توضيحي للتمرين')+'" loading="lazy"><span>'+n+'</span></div>';var m=MUS[musRefId(id)];if(m&&m.eye)return '<div class="exercise-art lib-img">'+musSvg(id)+'<span>'+n+'</span></div>';return '<div class="exercise-art lib-img '+libArtTone(exOrd(id))+'"><span>'+n+'</span></div>'}
 function musBlock(id,compact){var m=MUS[musRefId(id)];if(!m)return '';if(compact)return m.eye?'<div class="mus-eye-thumb">'+musSvg(id)+'</div>':'';
@@ -3383,7 +3384,7 @@ function chips(){[].forEach.call($('eyeChk').children,function(e){var k=e.datase
  [].forEach.call($('eyeDemo').querySelectorAll('[data-sc]'),function(b){b.setAttribute('aria-pressed',b.dataset.sc===eyeSc)});
  var al=$('eyeAl');al.hidden=eyeSc==='ok';if(eyeSc!=='ok')al.textContent=eyeMsg(eyeSc)}
 var coach3dLoad=null;
-function loadCoach3dMod(){if(window.DaabCoach3D)return Promise.resolve(window.DaabCoach3D);if(coach3dLoad)return coach3dLoad;coach3dLoad=waitCoach3dMod().catch(function(){return import('./daab-coach3d.js?v=20261203a').then(function(){return window.DaabCoach3D||null})}).catch(function(e){console.warn('DaabCoach3D',e);window._coach3dErr=e;coach3dLoad=null;return null});return coach3dLoad}
+function loadCoach3dMod(){if(window.DaabCoach3D)return Promise.resolve(window.DaabCoach3D);if(coach3dLoad)return coach3dLoad;coach3dLoad=waitCoach3dMod().catch(function(){return import('./daab-coach3d.js?v=20261203b').then(function(){return window.DaabCoach3D||null})}).catch(function(e){console.warn('DaabCoach3D',e);window._coach3dErr=e;coach3dLoad=null;return null});return coach3dLoad}
 function coach3dOk(){return window.DaabCoach3D&&DaabCoach3D.ready}
 function coach3dArmLoading(msg){var c1=$('coach3d1'),c2=$('coach3d2');if(!c1)return;c1.hidden=false;c2.hidden=false;c1.classList.remove('coach3d-fail');c2.classList.remove('coach3d-fail');c1.classList.add('coach3d-loading');c2.classList.add('coach3d-loading');if(msg)c1.setAttribute('data-loading',msg);$('rig1').classList.add('coach-off');$('rig2').classList.add('coach-off')}
 function coach3dFail(msg){var c1=$('coach3d1'),c2=$('coach3d2');if(!c1)return;c1.classList.remove('coach3d-loading');c2.classList.remove('coach3d-loading');c1.classList.add('coach3d-fail');c2.classList.add('coach3d-fail');var t=msg||'تعذّر تحميل الشخصية. حدّث الصفحة أو جرّب Chrome/Safari.';c1.setAttribute('data-err',t);c2.setAttribute('data-err',t)}
@@ -3747,7 +3748,7 @@ new MutationObserver(soon).observe(document.body,{subtree:true,attributes:true,a
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',soon);else soon();
 })();
 </script>
-<script src="daab-coach3d.js?v=20261203a" type="module"></script>
+<script src="daab-coach3d.js?v=20261203b" type="module"></script>
 <style>
 #a11yReading .setting-row.col{display:block}#a11yReading .setting-row.col>span{display:block;margin-bottom:10px}#a11yReading .thm{display:flex;flex-wrap:wrap;gap:12px;padding:4px 2px}#a11yReading .thm button{position:relative;display:block;flex:none;width:46px;min-width:46px;height:46px;min-height:46px;padding:0;overflow:hidden;border-radius:50%;border:2px solid var(--line);cursor:pointer}#a11yReading .thm button[aria-pressed=true]{border-color:var(--ink);box-shadow:0 0 0 3px var(--paper),0 0 0 5px var(--ink)}#a11yReading .thm button:focus-visible{outline:3px solid var(--orange);outline-offset:3px}#a11yReading .thm i{display:flex;width:100%;height:100%;gap:0}#a11yReading .thm s{display:block;flex:1;width:auto;height:100%;border-radius:0;text-decoration:none}
 #a11yReading .setting-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 0;border-bottom:1px solid var(--line)}
