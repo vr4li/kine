@@ -4,7 +4,7 @@
 import * as THREE from "three";
 import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
-import { createTrainer, preload as preloadTrainerBody } from "./daab-trainer3d.js";
+import { createTrainer, preload as preloadTrainerBody } from "./daab-trainer3d.js?v=20261203a";
 
 /** رقم حركة التمرين في ملف المدرّب الافتراضي (حقل vt في سجل التمارين) */
 function vtOf(id) {
